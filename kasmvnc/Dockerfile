@@ -1,8 +1,9 @@
-# KasmVNC display server for the server-browser pod: owns the X11
+# KasmVNC display server for the bug-bounty-box pod: owns the X11
 # display (Xvnc, not Xvfb) and serves it over KasmVNC's single-port
 # HTML5/websocket client. Nothing else runs in this container -- the
-# chromium container in the pod connects to this display as a plain
-# X11 client, sharing the X11 socket directory via a volume.
+# terminal container in the pod (Chrome and any X tool) connects to this
+# display as a plain X11 client, sharing the X11 socket directory via a
+# volume.
 #
 # Based on kasmweb/core-alpine-323, Kasm's own Alpine 3.23 "core" image
 # (KasmVNC + XFCE, no bundled browser). Unlike Kasm's own app images

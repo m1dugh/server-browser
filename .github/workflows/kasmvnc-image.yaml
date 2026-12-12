@@ -12,7 +12,7 @@ permissions:
   packages: write
 
 env:
-  IMAGE: ghcr.io/${{ github.repository }}/kasmvnc
+  IMAGE: ghcr.io/${{ github.repository_owner }}/bug-bounty-box/kasmvnc
 
 jobs:
   build-and-push:

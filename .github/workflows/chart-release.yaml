@@ -72,5 +72,5 @@ jobs:
       - name: Package and push chart
         run: |
           helm package chart --destination /tmp/chart-dist
-          helm push "/tmp/chart-dist/server-browser-${{ steps.version.outputs.version }}.tgz" \
-            "oci://ghcr.io/${{ github.repository }}/charts"
+          helm push "/tmp/chart-dist/bug-bounty-box-${{ steps.version.outputs.version }}.tgz" \
+            "oci://ghcr.io/${{ github.repository_owner }}/bug-bounty-box/charts"
