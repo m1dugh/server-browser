@@ -1,51 +1,56 @@
+{{- $caidoHost := include "bug-bounty-box.caidoHost" . -}}
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:
-  name: {{ include "server-browser.fullname" . }}
+  name: {{ include "bug-bounty-box.fullname" . }}
   labels:
-    {{- include "server-browser.labels" . | nindent 4 }}
+    {{- include "bug-bounty-box.labels" . | nindent 4 }}
 spec:
-  serviceName: {{ include "server-browser.fullname" . }}
+  serviceName: {{ include "bug-bounty-box.fullname" . }}
   replicas: 1
   selector:
     matchLabels:
-      {{- include "server-browser.selectorLabels" . | nindent 6 }}
+      {{- include "bug-bounty-box.selectorLabels" . | nindent 6 }}
   template:
     metadata:
-      {{- if or .Values.podAnnotations (include "server-browser.nginxEnabled" .) }}
       annotations:
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
-        {{- if include "server-browser.nginxEnabled" . }}
         checksum/nginx-config: {{ include (print $.Template.BasePath "/configmap-nginx.yaml") . | sha256sum }}
-        {{- end }}
-      {{- end }}
       labels:
-        {{- include "server-browser.labels" . | nindent 8 }}
+        {{- include "bug-bounty-box.labels" . | nindent 8 }}
         {{- with .Values.podLabels }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
     spec:
-      {{- with .Values.podSecurityContext }}
       securityContext:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
       initContainers:
-        - name: fix-user-data-permissions
-          image: "{{ .Values.chromium.image.repository }}:{{ .Values.chromium.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.chromium.image.pullPolicy }}
-          command: ["chown", "-R", "chromium:chromium", "/data"]
+        # Caido signs with, and Chrome trusts, a CA generated per pod start:
+        # the public part goes to `ca` (terminal), the key to `ca-private`
+        # (caido only).
+        - name: ca-gen
+          image: "{{ include "bug-bounty-box.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["ca-gen"]
           securityContext:
-            runAsUser: 0
-            runAsGroup: 0
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
           volumeMounts:
-            - name: user-data
-              mountPath: /data
-        {{- if .Values.kasmvnc.enabled }}
+            - name: ca
+              mountPath: /ca
+            - name: ca-private
+              mountPath: /ca-private
+        # X refuses a socket directory without the sticky bit.
         - name: fix-x11-socket-permissions
-          image: "{{ .Values.chromium.image.repository }}:{{ .Values.chromium.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.chromium.image.pullPolicy }}
+          image: "{{ include "bug-bounty-box.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
           command: ["chmod", "1777", "/tmp/.X11-unix"]
           securityContext:
             runAsUser: 0
@@ -53,115 +58,127 @@ spec:
           volumeMounts:
             - name: x11-socket
               mountPath: /tmp/.X11-unix
-        {{- end }}
       containers:
-        - name: chromium
-          {{- with .Values.chromium.securityContext }}
+        - name: terminal
+          image: "{{ include "bug-bounty-box.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["run"]
+          {{- with .Values.terminal.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          image: "{{ .Values.chromium.image.repository }}:{{ .Values.chromium.image.tag | default .Chart.AppVersion }}"
-          imagePullPolicy: {{ .Values.chromium.image.pullPolicy }}
+          ports:
+            - name: terminal
+              containerPort: {{ .Values.terminal.port }}
+              protocol: TCP
           env:
-            - name: DEBUGGING_PORT
-              value: {{ .Values.chromium.debuggingPort | quote }}
-            - name: DISPLAY_WIDTH
-              value: {{ .Values.chromium.display.width | quote }}
-            - name: DISPLAY_HEIGHT
-              value: {{ .Values.chromium.display.height | quote }}
-            - name: DISPLAY_DEPTH
-              value: {{ .Values.chromium.display.depth | quote }}
-            {{- if .Values.kasmvnc.enabled }}
-            - name: EXTERNAL_DISPLAY
-              value: "1"
+            - name: CAIDO_PROXY_PORT
+              value: {{ .Values.caido.proxyPort | quote }}
+            - name: CAIDO_UI_PORT
+              value: {{ .Values.caido.uiPort | quote }}
+            {{- if .Values.terminal.apiKey.existingSecret }}
+            - name: OPEN_TERMINAL_API_KEY_FILE
+              value: /run/secrets/open-terminal/{{ .Values.terminal.apiKey.key }}
             {{- end }}
-          {{- with .Values.chromium.resources }}
+            {{- with .Values.terminal.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- with .Values.terminal.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           readinessProbe:
-            exec:
-              command: ["test", "-f", "/run/server-browser/ready"]
-            initialDelaySeconds: 1
-            periodSeconds: 5
+            httpGet:
+              path: /health
+              port: terminal
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: terminal
+            initialDelaySeconds: 30
+            periodSeconds: 30
           volumeMounts:
-            {{- if .Values.kasmvnc.enabled }}
+            - name: home
+              mountPath: /home/user
             - name: x11-socket
               mountPath: /tmp/.X11-unix
             - name: x11-auth
-              mountPath: /run/server-browser/x11-auth
+              mountPath: /shared/x11-auth
+              readOnly: true
+            - name: ca
+              mountPath: /ca
+              readOnly: true
+            {{- if .Values.terminal.apiKey.existingSecret }}
+            - name: api-key
+              mountPath: /run/secrets/open-terminal
               readOnly: true
             {{- end }}
-            - name: user-data
-              mountPath: /data
-        {{- if include "server-browser.nginxEnabled" . }}
-        # Single plain-HTTP proxy in front of kasmvnc and the CDP debugger:
-        # injects kasmvnc's internal credential and rewrites the debugger's
-        # /json/* URLs. Config comes from the <fullname>-nginx ConfigMap.
-        - name: nginx
-          {{- with .Values.nginx.securityContext }}
+            {{- include "bug-bounty-box.extraMounts" (dict "root" . "container" "terminal") | nindent 12 }}
+        - name: caido
+          image: "{{ include "bug-bounty-box.image" . }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args: ["caido"]
+          {{- with .Values.caido.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          image: "{{ .Values.nginx.image.repository }}:{{ required "nginx.image.tag must be set (no latest)" .Values.nginx.image.tag }}"
-          imagePullPolicy: {{ .Values.nginx.image.pullPolicy }}
-          ports:
-            {{- if .Values.kasmvnc.enabled }}
-            - name: kasmvnc
-              containerPort: {{ .Values.nginx.kasmvncPort }}
-              protocol: TCP
+          env:
+            - name: CAIDO_PROXY_PORT
+              value: {{ .Values.caido.proxyPort | quote }}
+            - name: CAIDO_UI_PORT
+              value: {{ .Values.caido.uiPort | quote }}
+            {{- with (.Values.caido.uiDomain | default $caidoHost) }}
+            - name: CAIDO_UI_DOMAIN
+              value: {{ . | quote }}
             {{- end }}
-            {{- if .Values.chromium.debug.enabled }}
-            - name: debug
-              containerPort: {{ .Values.nginx.debugPort }}
-              protocol: TCP
+            {{- with .Values.caido.extraEnv }}
+            {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with .Values.nginx.resources }}
+          {{- with .Values.caido.resources }}
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          # The UI listens on the loopback only: probe from inside.
           readinessProbe:
-            tcpSocket:
-              port: {{ ternary "kasmvnc" "debug" (.Values.kasmvnc.enabled | default false) }}
-            initialDelaySeconds: 1
-            periodSeconds: 5
+            exec:
+              command: ["curl", "-fsS", "-o", "/dev/null", "--max-time", "2", "http://127.0.0.1:{{ .Values.caido.uiPort }}/"]
+            initialDelaySeconds: 2
+            periodSeconds: 10
           volumeMounts:
-            - name: nginx-config
-              mountPath: /etc/nginx/nginx.conf
-              subPath: nginx.conf
+            - name: caido-data
+              mountPath: /caido-data
+            - name: ca-private
+              mountPath: /ca-private
               readOnly: true
-        {{- end }}
-        {{- if .Values.kasmvnc.enabled }}
+            {{- include "bug-bounty-box.extraMounts" (dict "root" . "container" "caido") | nindent 12 }}
         - name: kasmvnc
           {{- with .Values.kasmvnc.securityContext }}
           securityContext:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          image: "{{ .Values.kasmvnc.image.repository }}:{{ .Values.kasmvnc.image.tag | default .Chart.AppVersion }}"
+          image: "{{ .Values.kasmvnc.image.repository }}:{{ .Values.kasmvnc.image.tag }}"
           imagePullPolicy: {{ .Values.kasmvnc.image.pullPolicy }}
           env:
             - name: NO_VNC_PORT
               value: {{ .Values.kasmvnc.port | quote }}
             - name: VNC_RESOLUTION
-              value: "{{ .Values.chromium.display.width }}x{{ .Values.chromium.display.height }}"
+              value: "{{ .Values.display.width }}x{{ .Values.display.height }}"
             - name: VNC_COL_DEPTH
-              value: {{ .Values.chromium.display.depth | quote }}
+              value: {{ .Values.display.depth | quote }}
             - name: XAUTHORITY
               value: /shared/x11-auth/Xauthority
             # Kasm's vnc_startup.sh hard-codes `-sslOnly` and
             # `-interface 0.0.0.0`; VNCOPTIONS comes after them, so appending
             # `-sslOnly=0 -interface 127.0.0.1` makes KasmVNC serve plain
-            # HTTP/WS on the pod's loopback only. It is therefore reachable
-            # solely through the nginx container, which terminates nothing
-            # itself (TLS lives at the gateway) and injects the internal
-            # credential below.
+            # HTTP/WS on the pod's loopback only, reachable solely through
+            # nginx, which injects the internal credential below.
             - name: VNCOPTIONS
               value: "-sslOnly=0 -interface 127.0.0.1"
             - name: VNC_PW
-              value: {{ include "server-browser.kasmvncPassword" . | quote }}
-            # Kasm side services this deployment never uses are switched off
-            # to save CPU/memory and log noise, and to avoid listening on
-            # ports nothing needs (see AGENTS.md).
+              value: {{ include "bug-bounty-box.kasmvncPassword" . | quote }}
+            # Kasm side services this deployment never uses (AGENTS.md).
             - name: KASM_SVC_SMARTCARD
               value: "0"
             - name: KASM_SVC_AUDIO
@@ -180,12 +197,9 @@ spec:
           resources:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          # KasmVNC is bound to loopback, so a kubelet tcpSocket probe (pod
-          # IP) cannot reach it. Probe it through nginx instead: nginx injects
-          # the internal credential, so the request is authenticated (a
-          # credential-less probe was failing auth every 5s, which blacklisted
-          # 127.0.0.1 -- also nginx's source address) and nothing secret is
-          # written into the pod spec. -f fails on any HTTP error status.
+          # KasmVNC is loopback-bound: probe it through nginx, which injects
+          # the internal credential (an unauthenticated probe would be
+          # blacklisted by KasmVNC and take nginx's source address with it).
           readinessProbe:
             exec:
               command:
@@ -203,7 +217,38 @@ spec:
               mountPath: /tmp/.X11-unix
             - name: x11-auth
               mountPath: /shared/x11-auth
-        {{- end }}
+            {{- include "bug-bounty-box.extraMounts" (dict "root" . "container" "kasmvnc") | nindent 12 }}
+        # Plain-HTTP proxy in front of kasmvnc (credential injection) and the
+        # Caido UI. Config comes from the <fullname>-nginx ConfigMap.
+        - name: nginx
+          {{- with .Values.nginx.securityContext }}
+          securityContext:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          image: "{{ .Values.nginx.image.repository }}:{{ required "nginx.image.tag must be set (no latest)" .Values.nginx.image.tag }}"
+          imagePullPolicy: {{ .Values.nginx.image.pullPolicy }}
+          ports:
+            - name: desktop
+              containerPort: {{ .Values.nginx.kasmvncPort }}
+              protocol: TCP
+            - name: caido
+              containerPort: {{ .Values.nginx.caidoPort }}
+              protocol: TCP
+          {{- with .Values.nginx.resources }}
+          resources:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          readinessProbe:
+            tcpSocket:
+              port: desktop
+            initialDelaySeconds: 1
+            periodSeconds: 5
+          volumeMounts:
+            - name: nginx-config
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+            {{- include "bug-bounty-box.extraMounts" (dict "root" . "container" "nginx") | nindent 12 }}
       {{- with .Values.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
@@ -217,25 +262,38 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       volumes:
-        {{- if include "server-browser.nginxEnabled" . }}
         - name: nginx-config
           configMap:
-            name: {{ include "server-browser.fullname" . }}-nginx
-        {{- end }}
-        {{- if .Values.kasmvnc.enabled }}
+            name: {{ include "bug-bounty-box.fullname" . }}-nginx
         - name: x11-socket
           emptyDir: {}
         - name: x11-auth
           emptyDir: {}
+        - name: ca
+          emptyDir: {}
+        - name: ca-private
+          emptyDir: {}
+        # Guest-mode Caido only keeps temporary projects, deleted on restart:
+        # nothing to persist.
+        - name: caido-data
+          emptyDir: {}
+        {{- if .Values.terminal.apiKey.existingSecret }}
+        - name: api-key
+          secret:
+            secretName: {{ .Values.terminal.apiKey.existingSecret }}
         {{- end }}
         {{- if not .Values.persistence.enabled }}
-        - name: user-data
+        - name: home
           emptyDir: {}
+        {{- end }}
+        {{- range .Values.extraMounts }}
+        - name: {{ .name }}
+          {{- tpl (toYaml .volume) $ | nindent 10 }}
         {{- end }}
   {{- if .Values.persistence.enabled }}
   volumeClaimTemplates:
     - metadata:
-        name: user-data
+        name: home
       spec:
         accessModes:
           {{- toYaml .Values.persistence.accessModes | nindent 10 }}

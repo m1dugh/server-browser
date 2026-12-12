@@ -1,10 +1,9 @@
-{{- if include "server-browser.nginxEnabled" . }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
-  name: {{ include "server-browser.fullname" . }}-nginx
+  name: {{ include "bug-bounty-box.fullname" . }}-nginx
   labels:
-    {{- include "server-browser.labels" . | nindent 4 }}
+    {{- include "bug-bounty-box.labels" . | nindent 4 }}
 data:
   nginx.conf: |
     worker_processes auto;
@@ -36,18 +35,6 @@ data:
         ""      close;
       }
 
-      # TLS is terminated at the gateway in front of the pod; this is the
-      # scheme the client actually used.
-      map $http_x_forwarded_proto $cdp_ws_scheme {
-        https   wss;
-        default ws;
-      }
-      map $http_x_forwarded_proto $cdp_ws_param {
-        https   wss;
-        default ws;
-      }
-{{- if .Values.kasmvnc.enabled }}
-
       # KasmVNC HTML5 client. The internal basic-auth credential is injected
       # on every request (websocket upgrades included) so users never
       # authenticate against KasmVNC itself.
@@ -58,7 +45,7 @@ data:
           proxy_pass http://127.0.0.1:{{ .Values.kasmvnc.port }};
           proxy_http_version 1.1;
           proxy_set_header Host $http_host;
-          proxy_set_header Authorization "Basic {{ printf "%s:%s" (include "server-browser.kasmvncUser" .) (include "server-browser.kasmvncPassword" .) | b64enc }}";
+          proxy_set_header Authorization "Basic {{ printf "%s:%s" (include "bug-bounty-box.kasmvncUser" .) (include "bug-bounty-box.kasmvncPassword" .) | b64enc }}";
           proxy_set_header Upgrade $http_upgrade;
           proxy_set_header Connection $connection_upgrade;
 
@@ -69,36 +56,25 @@ data:
           client_max_body_size 0;
         }
       }
-{{- end }}
-{{- if .Values.chromium.debug.enabled }}
 
-      # Chrome DevTools Protocol. Chromium only accepts a Host header that is
-      # an IP or localhost, and builds the URLs in /json/* responses from the
-      # Host it received -- so talk to it as localhost and rewrite those URLs
-      # to the external host the client used.
+
+      # Caido web UI (websockets for its live views). Host is forwarded
+      # untouched: Caido only serves hostnames listed in --ui-domain.
       server {
-        listen {{ .Values.nginx.debugPort }};
+        listen {{ .Values.nginx.caidoPort }};
 
         location / {
-          proxy_pass http://127.0.0.1:{{ .Values.chromium.debuggingPort }};
+          proxy_pass http://127.0.0.1:{{ .Values.caido.uiPort }};
           proxy_http_version 1.1;
-          proxy_set_header Host localhost:{{ .Values.chromium.debuggingPort }};
+          proxy_set_header Host $http_host;
           proxy_set_header Upgrade $http_upgrade;
           proxy_set_header Connection $connection_upgrade;
-          # sub_filter cannot rewrite compressed bodies.
-          proxy_set_header Accept-Encoding "";
 
           proxy_buffering off;
           proxy_request_buffering off;
           proxy_read_timeout 1d;
           proxy_send_timeout 1d;
-
-          sub_filter_once off;
-          sub_filter_types application/json;
-          sub_filter 'ws://localhost:{{ .Values.chromium.debuggingPort }}' '$cdp_ws_scheme://$http_host';
-          sub_filter 'ws=localhost:{{ .Values.chromium.debuggingPort }}' '$cdp_ws_param=$http_host';
+          client_max_body_size 0;
         }
       }
-{{- end }}
     }
-{{- end }}

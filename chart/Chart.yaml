@@ -1,6 +1,6 @@
 apiVersion: v2
-name: server-browser
-description: Persistent, remotely-controllable Chromium browser with CDP and KasmVNC access
+name: bug-bounty-box
+description: Per-target bug bounty workstation - open-terminal machine with Chrome (chrome-devtools-mcp), Caido and a KasmVNC desktop
 type: application
 version: 0.1.12
 appVersion: "0.1.12"
