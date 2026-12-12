@@ -1,0 +1,47 @@
+#!/bin/bash
+# Keeps Caido on a project named `default`. Caido runs with --allow-guests,
+# and a guest session cannot keep a project: it can only create a temporary
+# one, which Caido deletes on restart (documented and verified). So every
+# time Caido (re)starts this recreates `default` and selects it; without a
+# selected project the proxy answers 500.
+set -uo pipefail
+
+API="http://127.0.0.1:${CAIDO_UI_PORT:-8071}/graphql"
+TOKEN=""
+
+gql() {
+  local auth=()
+  [ -z "${TOKEN}" ] || auth=(-H "Authorization: Bearer ${TOKEN}")
+  curl -fsS -m 10 -X POST -H 'Content-Type: application/json' "${auth[@]}" "${API}" -d "$1"
+}
+
+login() {
+  TOKEN="$(gql '{"query":"mutation { loginAsGuest { token { accessToken } } }"}' \
+    | jq -r '.data.loginAsGuest.token.accessToken // empty')"
+  [ -n "${TOKEN}" ]
+}
+
+ensure() {
+  local state default_id current_id
+  state="$(gql '{"query":"{ projects { id name } currentProject { project { id } } }"}')" || return 1
+  jq -e '.data.projects' <<<"${state}" >/dev/null || return 1
+  default_id="$(jq -r '[.data.projects[] | select(.name=="default") | .id][0] // empty' <<<"${state}")"
+  current_id="$(jq -r '.data.currentProject.project.id // empty' <<<"${state}")"
+  if [ -z "${default_id}" ]; then
+    default_id="$(gql '{"query":"mutation { createProject(input:{name:\"default\", temporary:true}) { project { id } } }"}' \
+      | jq -r '.data.createProject.project.id // empty')"
+    [ -n "${default_id}" ] || { echo "caido-ensure-project: could not create project default" >&2; return 1; }
+    echo "caido-ensure-project: created project default (${default_id})"
+  fi
+  if [ "${current_id}" != "${default_id}" ]; then
+    gql "$(jq -n --arg id "${default_id}" '{query:"mutation($id: ID!) { selectProject(id:$id) { error { __typename } } }", variables:{id:$id}}')" \
+      | jq -e '.data.selectProject.error == null' >/dev/null || return 1
+    echo "caido-ensure-project: selected project default"
+  fi
+}
+
+while true; do
+  if [ -z "${TOKEN}" ]; then login || { sleep 3; continue; }; fi
+  ensure || TOKEN=""
+  sleep 15
+done

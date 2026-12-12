@@ -1,0 +1,17 @@
+#!/bin/bash
+# Launches caido-mcp-server (stdio MCP) with a fresh guest token: Caido runs
+# in guest mode, and the guest token it hands out is valid for 7 days with no
+# refresh, so a new one is fetched every time the MCP server starts. stdout
+# belongs to the MCP protocol: everything else goes to stderr.
+set -uo pipefail
+API="${CAIDO_URL:-http://127.0.0.1:8071}/graphql"
+for _ in $(seq 1 30); do
+  token="$(curl -fsS -m 5 -X POST -H 'Content-Type: application/json' "${API}" \
+    -d '{"query":"mutation { loginAsGuest { token { accessToken } } }"}' 2>/dev/null \
+    | jq -r '.data.loginAsGuest.token.accessToken // empty' 2>/dev/null)"
+  [ -z "${token}" ] || break
+  sleep 2
+done
+[ -n "${token:-}" ] || { echo "caido-mcp-wrapper: Caido at ${API} gave no guest token" >&2; exit 1; }
+export CAIDO_ACCESS_TOKEN="${token}"
+exec caido-mcp-server serve
